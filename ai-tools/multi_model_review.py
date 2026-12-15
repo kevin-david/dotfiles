@@ -1759,7 +1759,6 @@ def main() -> None:
         metavar="FILE",
         help="post prepared repo/pr/commit_id/body/comments JSON without running review lanes",
     )
-    ap.add_argument("--entire", action="store_true", help="include existing Entire results in a local-only report")
     ap.add_argument("--keep-worktree", action="store_true")
     ap.add_argument(
         "--review-kind",
@@ -1807,8 +1806,6 @@ def main() -> None:
         die("--post-saved and --report are mutually exclusive")
     if args.post_findings and (args.post_saved or args.report is not None):
         die("--post-findings cannot be combined with --post-saved or --report")
-    if args.entire and (args.post_saved or args.post_findings):
-        die("--entire requires a new review run")
     if args.post_findings:
         receipt = post_prepared_review(Path(args.post_findings).expanduser(), args.pr)
         print(json.dumps(receipt))
@@ -2044,14 +2041,13 @@ def main() -> None:
         print("\n" + report)
         print(f"\n(report mode — nothing posted. Review written to {report_path})")
 
-    if args.entire:
-        try:
-            entire_report, _ = entire_review.fetch_review(slug, int(pr), meta["headRefName"], head, base=base)
-        except (ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as error:
-            entire_report = f"Entire review unavailable: {error}"
-        entire_path = out / "entire.md"
-        entire_path.write_text(entire_report + "\n")
-        print(f"\n{entire_report}\n\nEntire review saved locally to {entire_path}")
+    try:
+        entire_report, _ = entire_review.fetch_review(slug, int(pr), meta["headRefName"], head, base=base)
+    except (ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as error:
+        entire_report = f"Entire review unavailable: {error}"
+    entire_path = out / "entire.md"
+    entire_path.write_text(entire_report + "\n")
+    print(f"\n{entire_report}\n\nEntire review saved locally to {entire_path}")
 
     if ctx.failed:
         raise SystemExit(1)

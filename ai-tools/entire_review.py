@@ -3,15 +3,21 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 PRESETS = {"code-review": "Code review", "slop": "Slop"}
 
 
 def read_entire(*args: str) -> dict[str, Any]:
-    result = subprocess.run(["entire", *args], capture_output=True, text=True, timeout=20, check=False)
+    env = os.environ.copy()
+    config_dir = Path(env.get("ENTIRE_CONFIG_DIR") or Path.home() / ".config" / "entire")
+    if "ENTIRE_TOKEN_STORE" not in env and (config_dir / "tokens.json").is_file():
+        env["ENTIRE_TOKEN_STORE"] = "file"
+    result = subprocess.run(["entire", *args], capture_output=True, text=True, timeout=20, check=False, env=env)
     if result.returncode:
         raise ValueError(result.stderr.strip() or f"Entire CLI exited {result.returncode}")
     return json.loads(result.stdout)
