@@ -857,6 +857,7 @@ def _parse_antigravity_stream(
     result_status = ""
     result_error = ""
     outside_paths: set[str] = set()
+    step_outputs: set[tuple[str, Path]] = set()
 
     for line in raw.splitlines():
         try:
@@ -878,6 +879,7 @@ def _parse_antigravity_stream(
                             "Command exited with code 0.\n\nCommand output:\n"
                         ).strip()
                         provenance_ok = command_output == expected_head
+                    conversation = update.get("conversation_id")
                     for key, value in params.items():
                         if not isinstance(value, str) or not Path(value).is_absolute():
                             continue
@@ -891,6 +893,13 @@ def _parse_antigravity_stream(
                         }:
                             continue
                         resolved_path = Path(value).resolve()
+                        if (
+                            tool.get("name") == "read_file"
+                            and key == "Path"
+                            and isinstance(conversation, str)
+                            and (conversation, resolved_path) in step_outputs
+                        ):
+                            continue
                         if any(
                             _path_is_within(resolved_path, root.resolve())
                             for root in (Path("/tmp"), Path(tempfile.gettempdir()))
@@ -904,6 +913,9 @@ def _parse_antigravity_stream(
                             resolved_path.relative_to(worktree)
                         except ValueError:
                             outside_paths.add(value)
+                    artifact = _antigravity_step_output(conversation, update.get("step_index"), output)
+                    if artifact is not None:
+                        step_outputs.add(artifact)
         result = event.get("result")
         if isinstance(result, dict):
             structured_output = result.get("structured_output")
@@ -949,6 +961,20 @@ def _path_is_within(path: Path, parent: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _antigravity_step_output(conversation: object, index: object, output: object) -> tuple[str, Path] | None:
+    """The CLI saves long tool results for later read_file calls in this conversation."""
+    if not isinstance(conversation, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", conversation):
+        return None
+    if type(index) is not int or index < 0 or not isinstance(output, str):
+        return None
+    path = ANTIGRAVITY_BRAIN_ROOT / conversation / f".system_generated/steps/{index}/output.txt"
+    notice = (
+        "The tool's output was truncated due to being too long. "
+        f"You can find the full output in a file at {path.as_uri()}."
+    )
+    return (conversation, path) if output.partition("\n")[0].rstrip("\r") == notice else None
 
 
 def _is_antigravity_scratch_artifact(path: Path) -> bool:

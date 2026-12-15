@@ -876,6 +876,58 @@ class LaneConfigurationTest(unittest.TestCase):
         self.assertEqual(response, "")
         self.assertIn("escaped the review worktree", error or "")
 
+    def test_antigravity_only_reads_announced_step_output_in_its_conversation(self) -> None:
+        root = multi_model_review.ANTIGRAVITY_BRAIN_ROOT
+        path = root / "session" / ".system_generated/steps/5/output.txt"
+        proof = "git -C /tmp/review-worktree rev-parse HEAD"
+        head = "a" * 40
+
+        def step(index, name, params, output="", session="session"):
+            return json.dumps(
+                {
+                    "step_update": {
+                        "conversation_id": session,
+                        "step_index": index,
+                        "state": "DONE",
+                        "tool_info": {"name": name, "parameters": params, "output": output},
+                    }
+                }
+            )
+
+        notice = (
+            "The tool's output was truncated due to being too long. "
+            f"You can find the full output in a file at {path.as_uri()}.\n\nPreview"
+        )
+        for tool, key, target, session, announced, accepted in (
+            ("read_file", "Path", path, "session", notice, True),
+            ("read_file", "Path", path, "session", "", False),
+            ("read_file", "Path", path, "other", notice, False),
+            ("read_file", "Path", path.with_name("other.txt"), "session", notice, False),
+            ("read_file", "Path", path.parent.parent / "6/output.txt", "session", notice, False),
+            ("write_file", "Path", path, "session", notice, False),
+            ("run_command", "Cwd", path.parent, "session", notice, False),
+        ):
+            with self.subTest(tool=tool, target=target, session=session, announced=bool(announced)):
+                stream = "\n".join(
+                    [
+                        step(2, "run_command", {"CommandLine": proof}, head),
+                        step(5, "run_command", {"CommandLine": "git diff"}, announced),
+                        step(6, tool, {key: str(target)}, session=session),
+                        json.dumps({"result": {"status": "SUCCESS", "response": "review"}}),
+                    ]
+                )
+                response, error = multi_model_review._parse_antigravity_stream(
+                    stream,
+                    worktree=Path("/tmp/review-worktree"),
+                    provenance_cmd=proof,
+                    expected_head=head,
+                )
+                if accepted:
+                    self.assertEqual((response, error), ("review", None))
+                else:
+                    self.assertEqual(response, "")
+                    self.assertIn("escaped the review worktree", error or "")
+
     def test_antigravity_rejects_brain_scratch_as_repository_path(self) -> None:
         expected_head = "a" * 40
         provenance_cmd = "git -C /tmp/review-worktree rev-parse HEAD"
