@@ -37,19 +37,26 @@ def fetch_review(repo: str, pr: int, branch: str, head: str, *, base: str | None
         raise ValueError("expected one matching repository change on the Entire Trail")
     endpoint = f"/api/v1/trails/{project}/{name}/{changes[0]['number']}"
     change = read_entire("api", "--to", "cell", endpoint)
-    if change["gh_pr_id"] != pr or change["head_sha"] != head:
-        raise ValueError("Entire change does not match the GitHub PR and head")
+    if change["gh_pr_id"] != pr:
+        raise ValueError("Entire change does not match the GitHub PR")
 
     sections = [f"## Entire reviews for `{head[:12]}`", f"[Entire change]({change['url']})"]
+    change_head = change["head_sha"]
+    if change_head != head:
+        sections.append(f"Entire's change is at `{change_head[:12]}`. The GitHub head is `{head[:12]}`.")
     agents = {row["agent"]["preset"]["id"]: row for row in change["agents"] if row["agent"].get("preset")}
-    completed = {}
+    latest_runs: dict[str, tuple[str, str]] = {}
+    run_details: dict[str, dict[str, Any]] = {}
+    completed = 0
     for preset, name in PRESETS.items():
         row = agents.get(preset) or {}
         run = row.get("latest_run") or {}
         reading = row.get("reading") or {}
         if not run:
             sections.append(f"- **{name}** — no run")
-        elif run["head_sha"] != head:
+            continue
+        latest_runs[run["id"]] = (preset, run["head_sha"])
+        if run["head_sha"] != head:
             sections.append(f"- **{name}** — latest run is for `{run['head_sha'][:12]}`")
         elif run["status"] != "succeeded":
             error = f" ({run['error']})" if run.get("error") else ""
@@ -59,24 +66,44 @@ def fetch_review(repo: str, pr: int, branch: str, head: str, *, base: str | None
         else:
             if base is not None:
                 detail = read_entire("project", "agent", "run", "show", run["id"], "--project", project, "--json")
+                run_details[run["id"]] = detail
                 reviewed = (detail.get("mode") or {}).get("reviewed") or {}
                 if reviewed.get("diff_base_sha") != base:
                     sections.append(f"- **{name}** — no completed result for the requested diff base")
                     continue
             sections.append(f"- **{name}** — completed. {reading.get('summary') or 'No summary supplied.'}")
-            completed[run["id"]] = name
+            completed += 1
 
-    if completed:
-        comments = read_entire("api", "--to", "cell", endpoint + "/reviews/comments")["comments"]
-        for comment in comments:
-            name = completed.get((comment.get("source") or {}).get("run_id"))
-            if name is not None and comment["status"] == "open":
-                location = comment.get("location") or {}
-                path = location.get("file_path")
-                anchor = f" `{path}:{location['start_line']}`" if path and location.get("start_line") else ""
-                sections.append(f"\n**{name} · {comment['severity']}**{anchor}\n\n{comment['body']}")
+    comments = read_entire("api", "--to", "cell", endpoint + "/reviews/comments")["comments"]
+    for comment in comments:
+        run_id = (comment.get("source") or {}).get("run_id")
+        if comment["status"] != "open" or not run_id:
+            continue
+        if run_id not in run_details and (run_id not in latest_runs or base is not None):
+            run_details[run_id] = read_entire("project", "agent", "run", "show", run_id, "--project", project, "--json")
+        detail = run_details.get(run_id)
+        if detail is None:
+            preset, finding_head = latest_runs[run_id]
+        else:
+            preset = (detail.get("preset") or {}).get("id")
+            if preset not in PRESETS:
+                continue
+            finding_head = detail["target"]["head_sha"]
 
-    return "\n".join(sections), len(completed) == len(PRESETS)
+        origin = ""
+        if finding_head != head:
+            origin = f" · Older push (`{finding_head[:12]}`)"
+        elif base is not None and detail is not None:
+            reviewed = (detail.get("mode") or {}).get("reviewed") or {}
+            if reviewed.get("diff_base_sha") != base:
+                origin = " · Different or unverified diff base"
+
+        location = comment.get("location") or {}
+        path = location.get("file_path")
+        anchor = f" `{path}:{location['start_line']}`" if path and location.get("start_line") else ""
+        sections.append(f"\n**{PRESETS[preset]} · {comment['severity']}{origin}**{anchor}\n\n{comment['body']}")
+
+    return "\n".join(sections), bool(change_head == head and completed == len(PRESETS))
 
 
 def main() -> int:
