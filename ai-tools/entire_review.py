@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,10 +15,13 @@ PRESETS = {"code-review": "Code review", "slop": "Slop"}
 
 def read_entire(*args: str) -> dict[str, Any]:
     env = os.environ.copy()
+    executable = shutil.which("entire") or shutil.which(str(Path.home() / ".local/bin/entire"))
+    if executable is None:
+        raise FileNotFoundError("Entire CLI was not found on PATH or in ~/.local/bin")
     config_dir = Path(env.get("ENTIRE_CONFIG_DIR") or Path.home() / ".config" / "entire")
     if "ENTIRE_TOKEN_STORE" not in env and (config_dir / "tokens.json").is_file():
         env["ENTIRE_TOKEN_STORE"] = "file"
-    result = subprocess.run(["entire", *args], capture_output=True, text=True, timeout=20, check=False, env=env)
+    result = subprocess.run([executable, *args], capture_output=True, text=True, timeout=20, check=False, env=env)
     if result.returncode:
         raise ValueError(result.stderr.strip() or f"Entire CLI exited {result.returncode}")
     return json.loads(result.stdout)
