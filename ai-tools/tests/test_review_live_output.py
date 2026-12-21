@@ -65,6 +65,26 @@ class LiveOutputTest(unittest.TestCase):
                 self.assertEqual((out / "stdout").read_text(), result.stdout)
                 self.assertEqual((out / "stderr").read_text(), result.stderr)
 
+    def test_reviewer_gets_closed_stdin_when_the_caller_keeps_its_own_open(self):
+        # Some reviewer CLIs read stdin until EOF before they start a turn.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            child = "import sys; print(repr(sys.stdin.read()))"
+            runner = (
+                f"import sys; sys.path.insert(0, {str(TOOLS_DIR)!r}); "
+                "from pathlib import Path; from multi_model_review import run; "
+                f"run([sys.executable, '-c', {child!r}], "
+                f"output_files=(Path({str(out / 'stdout')!r}), Path({str(out / 'stderr')!r})))"
+            )
+            process = subprocess.Popen([sys.executable, "-c", runner], stdin=subprocess.PIPE, start_new_session=True)
+            try:
+                self.assertEqual(process.wait(timeout=10), 0)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGTERM)
+                process.stdin.close()
+            self.assertEqual((out / "stdout").read_text(), "''\n")
+
     def test_empty_files_do_not_count_as_output(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)

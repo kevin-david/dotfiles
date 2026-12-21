@@ -299,13 +299,18 @@ def run(
     output_files: tuple[Path, Path] | None = None,
 ) -> CompletedProcess[str]:
     """Persist reviewer output while it runs; ordinary commands capture in memory."""
+    # Without input, give the command a closed stdin. Some reviewer CLIs read stdin
+    # until EOF before they start, so an inherited open stdin makes them wait forever.
+    stdin = subprocess.DEVNULL if input is None else None
     if output_files is None:
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd, input=input)
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd, input=input, stdin=stdin)
     stdout_path, stderr_path = output_files
     # Direct file descriptors preserve even partial lines if the orchestrator is
     # terminated, without depending on a reader thread or a pipe being drained.
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        result = subprocess.run(cmd, stdout=stdout, stderr=stderr, text=True, check=False, cwd=cwd, input=input)
+        result = subprocess.run(
+            cmd, stdout=stdout, stderr=stderr, text=True, check=False, cwd=cwd, input=input, stdin=stdin
+        )
     return CompletedProcess(cmd, result.returncode, stdout_path.read_text(), stderr_path.read_text())
 
 
