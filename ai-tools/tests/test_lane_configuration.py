@@ -17,24 +17,59 @@ multi_model_review = importlib.import_module("multi_model_review")
 
 class LaneConfigurationTest(unittest.TestCase):
     def test_default_reviewer_presets_keep_effort_with_its_harness(self) -> None:
-        self.assertEqual(multi_model_review.LANE_MODELS["claude"], "opus")
+        self.assertEqual(multi_model_review.LANE_MODELS["claude"], "fable")
         self.assertEqual(multi_model_review.CLAUDE_FALLBACK_MODEL, "opus")
         self.assertEqual(multi_model_review.LANE_EFFORTS["claude"], "high")
-        self.assertEqual(multi_model_review.LANE_MODELS["codex"], "gpt-6.3-astra")
+        self.assertEqual(multi_model_review.LANE_MODELS["codex"], "auto")
         self.assertEqual(multi_model_review.LANE_EFFORTS["codex"], "medium")
-        self.assertEqual(multi_model_review.LANE_MODELS["antigravity"], "gemini-4-hydrogen-high")
+        self.assertEqual(multi_model_review.LANE_MODELS["antigravity"], "auto")
 
     def test_claude_and_codex_commands_use_their_default_presets(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
             prompt = "review contract marker"
-            completed = CompletedProcess(args=[], returncode=0, stdout="review", stderr="")
-            with patch.object(multi_model_review, "run", return_value=completed) as run:
+            claude_output = "\n".join(
+                [
+                    json.dumps({"type": "system", "subtype": "init", "model": "claude-fable-test"}),
+                    json.dumps({"type": "result", "result": "review"}),
+                ]
+            )
+            models = [
+                {
+                    "slug": slug,
+                    "priority": priority,
+                    "visibility": visibility,
+                    "supported_reasoning_levels": [{"effort": effort}],
+                }
+                for slug, priority, visibility, effort in (
+                    ("gpt-6.3-astra", 5, "list", "medium"),
+                    ("gpt-7-preview", 1, "hide", "medium"),
+                    ("gpt-7-fast", 2, "list", "low"),
+                    ("gpt-7-astra", 3, "list", "medium"),
+                )
+            ]
+            with (
+                patch.dict(multi_model_review.LANE_EFFECTIVE_MODELS),
+                patch.object(
+                    multi_model_review, "read_model_catalog", return_value=json.dumps({"models": models})
+                ) as catalog,
+                patch.object(
+                    multi_model_review,
+                    "run",
+                    side_effect=[
+                        CompletedProcess([], 0, claude_output, ""),
+                        CompletedProcess([], 0, "review", ""),
+                    ],
+                ) as run,
+            ):
                 multi_model_review.lane_claude(prompt, td, out)
                 claude_cmd = run.call_args.args[0]
+                self.assertEqual(multi_model_review.LANE_EFFECTIVE_MODELS["claude"], "claude-fable-test")
 
                 multi_model_review.lane_codex(prompt, td, out)
                 codex_cmd = run.call_args.args[0]
+                self.assertEqual(multi_model_review.LANE_EFFECTIVE_MODELS["codex"], "gpt-7-astra")
+                catalog.assert_called_once_with(["codex", "debug", "models"])
 
             self.assertEqual((out / "claude.prompt").read_text(), prompt)
             self.assertEqual((out / "codex.prompt").read_text(), prompt)
@@ -43,11 +78,11 @@ class LaneConfigurationTest(unittest.TestCase):
         self.assertNotIn(prompt, claude_cmd)
         self.assertIn("claude.prompt", claude_cmd[2])
         self.assertEqual(claude_cmd[3:7], ["--permission-mode", "bypassPermissions", "--effort", "high"])
-        self.assertEqual(claude_cmd[-2:], ["--model", "opus"])
+        self.assertEqual(claude_cmd[-2:], ["--model", "fable"])
         self.assertNotIn(prompt, codex_cmd)
         self.assertIn("codex.prompt", codex_cmd[-1])
         self.assertIn('model_reasoning_effort="medium"', codex_cmd)
-        self.assertEqual(codex_cmd[codex_cmd.index("-m") + 1], "gpt-6.3-astra")
+        self.assertEqual(codex_cmd[codex_cmd.index("-m") + 1], "gpt-7-astra")
 
     def test_claude_retries_once_with_opus_when_primary_is_unavailable(self) -> None:
         unavailable = CompletedProcess(
@@ -239,10 +274,23 @@ class LaneConfigurationTest(unittest.TestCase):
             head = CompletedProcess(args=[], returncode=0, stdout=f"{expected_head}\n", stderr="")
             with (
                 patch.object(multi_model_review, "run", side_effect=[head, completed]) as run,
-                patch.dict(multi_model_review.LANE_MODELS, {"antigravity": ""}),
+                patch.dict(multi_model_review.LANE_EFFECTIVE_MODELS),
+                patch.object(
+                    multi_model_review,
+                    "read_model_catalog",
+                    return_value=(
+                        "claude-opus-5-6-high\tClaude Opus (High)\n"
+                        "gemini-pro-orchestrator-high\tOrchestrator\n"
+                        "gemini-5-test-medium\tGemini Test (Medium)\n"
+                        "gemini-5-test-high\tGemini Test (High)\n"
+                        "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
+                    ),
+                ) as catalog,
             ):
                 result = multi_model_review.lane_antigravity("prompt", td, worktree)
                 agy_cmd = run.call_args_list[1].args[0]
+                self.assertEqual(multi_model_review.LANE_EFFECTIVE_MODELS["antigravity"], "gemini-5-test-high")
+                catalog.assert_called_once_with(["agy", "models"])
 
         self.assertIn(multi_model_review.SENTINEL_OPEN, result.out)
         self.assertIn(json.dumps(review), result.out)
@@ -251,6 +299,7 @@ class LaneConfigurationTest(unittest.TestCase):
         self.assertEqual(result.err, "")
         self.assertIn("--output-format", agy_cmd)
         self.assertIn("--json-schema", agy_cmd)
+        self.assertEqual(agy_cmd[agy_cmd.index("--model") + 1], "gemini-5-test-high")
         grounded_prompt = agy_cmd[agy_cmd.index("-p") + 1]
         self.assertIn(str(worktree), grounded_prompt)
         self.assertIn(expected_head, grounded_prompt)

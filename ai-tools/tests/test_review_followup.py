@@ -32,12 +32,20 @@ class FollowupTest(unittest.TestCase):
 
     def test_codex_resume_uses_explicit_thread(self):
         response = CompletedProcess([], 0, '{"type":"thread.started","thread_id":"existing-id"}', "")
-        with tempfile.TemporaryDirectory() as td, patch.object(review, "run", return_value=response) as run:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(review.LANE_MODELS, {"codex": "gpt-test"}),
+            patch.dict(review.LANE_EFFECTIVE_MODELS),
+            patch.object(review, "read_model_catalog") as catalog,
+            patch.object(review, "run", return_value=response) as run,
+        ):
             review.lane_codex("follow up", td, Path(td), session_id="existing-id")
             command = run.call_args.args[0]
             self.assertEqual(command[command.index("resume") + 1], "existing-id")
             self.assertIn("--json", command)
             self.assertNotIn("--last", command)
+            self.assertEqual(command[command.index("-m") + 1], "gpt-test")
+            catalog.assert_not_called()
 
     def test_native_session_formats_and_conflicting_ids(self):
         events = {
@@ -55,12 +63,20 @@ class FollowupTest(unittest.TestCase):
     def test_antigravity_resume_does_not_retry_a_generation_timeout(self):
         head = CompletedProcess([], 0, "a" * 40, "")
         response = CompletedProcess([], 1, '{"result":{"error":"model generation timed out"}}', "")
-        with tempfile.TemporaryDirectory() as td, patch.object(review, "run", side_effect=[head, response]) as run:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(review.LANE_MODELS, {"antigravity": "gemini-test-high"}),
+            patch.dict(review.LANE_EFFECTIVE_MODELS),
+            patch.object(review, "read_model_catalog") as catalog,
+            patch.object(review, "run", side_effect=[head, response]) as run,
+        ):
             result = review.lane_antigravity("Clarify.", td, Path(td), session_id="original")
             self.assertEqual(run.call_count, 2)
             command = run.call_args.args[0]
             self.assertEqual(command[command.index("--conversation") + 1], "original")
+            self.assertEqual(command[command.index("--model") + 1], "gemini-test-high")
             self.assertNotEqual(result.code, 0)
+            catalog.assert_not_called()
 
 
 class FollowupBoundaryTest(unittest.TestCase):

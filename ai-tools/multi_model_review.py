@@ -176,9 +176,9 @@ LANE_LABELS = {
     "antigravity": env("REVIEW_ANTIGRAVITY_LABEL", "Antigravity"),
 }
 LANE_MODELS = {
-    "claude": env("REVIEW_CLAUDE_MODEL", "opus"),
-    "codex": env("REVIEW_CODEX_MODEL", "gpt-6.3-astra"),
-    "antigravity": env("REVIEW_ANTIGRAVITY_MODEL", "gemini-4-hydrogen-high"),
+    "claude": env("REVIEW_CLAUDE_MODEL", "fable"),
+    "codex": env("REVIEW_CODEX_MODEL", "auto"),
+    "antigravity": env("REVIEW_ANTIGRAVITY_MODEL", "auto"),
 }
 LANE_EFFECTIVE_MODELS = dict(LANE_MODELS)
 CLAUDE_FALLBACK_MODEL = env("REVIEW_CLAUDE_FALLBACK_MODEL", "opus")
@@ -468,6 +468,40 @@ def tag_for(lane: str) -> str:
     return f"[{label}]"
 
 
+def read_model_catalog(cmd: list[str]) -> str:
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=20, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError(f"{' '.join(cmd)} exited {result.returncode}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def select_codex_model() -> str:
+    catalog = json.loads(read_model_catalog(["codex", "debug", "models"]))
+    # The CLI ranks picker models by ascending priority. Keep the review effort
+    # fixed when selecting a model, including when the operator overrides it.
+    models = [
+        model
+        for model in catalog["models"]
+        if model["visibility"] == "list"
+        and model["slug"].startswith("gpt-")
+        and any(level["effort"] == LANE_EFFORTS["codex"] for level in model["supported_reasoning_levels"])
+    ]
+    if not models:
+        raise ValueError(f"Codex catalog has no listed GPT model supporting {LANE_EFFORTS['codex']} effort")
+    return cast(str, min(models, key=lambda model: model["priority"])["slug"])
+
+
+def select_antigravity_model() -> str:
+    catalog = read_model_catalog(["agy", "models"])
+    # Follow the picker order for standalone Gemini models so the review still
+    # gets an independent Gemini opinion at the same reasoning level.
+    for line in catalog.splitlines():
+        slug, separator, _ = line.partition("\t")
+        if separator and slug.startswith("gemini-") and slug.endswith("-high") and "orchestrator" not in slug:
+            return slug
+    raise ValueError("Antigravity catalog has no standalone Gemini model at High effort")
+
+
 # --- prompt ------------------------------------------------------------------
 _CHANGED_ROOT_COVERAGE_INSTRUCTION = """
 
@@ -666,11 +700,20 @@ def lane_claude(prompt: str, wt: str, out: Path, *, session_id: str | None = Non
             return LaneResult("", code or 1, primary.stderr or json.dumps(final))
         if "result" not in final:
             return LaneResult("", code or 1, "Claude result event omitted the review")
+        for event in envelopes:
+            if event.get("type") == "system" and event.get("subtype") == "init" and event.get("model"):
+                LANE_EFFECTIVE_MODELS["claude"] = event["model"]
+                break
         response = final["result"]
     return LaneResult(response, code, primary.stderr)
 
 
 def lane_codex(prompt: str, wt: str, out: Path, *, session_id: str | None = None) -> LaneResult:
+    model = LANE_MODELS["codex"]
+    if model == "auto":
+        model = select_codex_model()
+    LANE_EFFECTIVE_MODELS["codex"] = model
+    print(f"[codex] selected model: {model or 'CLI default'}")
     prompt_path = _write_lane_prompt(out, "codex", prompt)
     last = out / "codex.last"
     cmd = [
@@ -687,8 +730,8 @@ def lane_codex(prompt: str, wt: str, out: Path, *, session_id: str | None = None
         "--output-last-message",
         str(last),
     ]
-    if LANE_MODELS["codex"]:
-        cmd += ["-m", LANE_MODELS["codex"]]
+    if model:
+        cmd += ["-m", model]
     cmd += [_prompt_file_instruction(prompt_path)]
     p = run(cmd, output_files=(out / "codex.stdout", out / "codex.err"))
     # codex writes its final message to `last`; stdout is the event log.
@@ -697,6 +740,11 @@ def lane_codex(prompt: str, wt: str, out: Path, *, session_id: str | None = None
 
 
 def lane_antigravity(prompt: str, wt: str, out: Path, *, session_id: str | None = None) -> LaneResult:
+    model = LANE_MODELS["antigravity"]
+    if model == "auto":
+        model = select_antigravity_model()
+    LANE_EFFECTIVE_MODELS["antigravity"] = model
+    print(f"[antigravity] selected model: {model or 'CLI default'}")
     # The review worktree is a fresh throwaway dir Antigravity has never "trusted",
     # so it downgrades to default approval and refuses tool calls headlessly.
     # --dangerously-skip-permissions bypasses approval prompts.
@@ -749,7 +797,7 @@ Its output must be exactly `{expected_head}`. If it differs, stop and report fai
             )
         output_files = (out / "antigravity.stream.jsonl", out / "antigravity.err")
         p = run(
-            _agy_command(attempt_prompt, schema_path, ANTIGRAVITY_PRINT_TIMEOUT, session_id),
+            _agy_command(attempt_prompt, schema_path, ANTIGRAVITY_PRINT_TIMEOUT, session_id, model),
             cwd=wt,
             output_files=output_files,
         )
@@ -761,7 +809,7 @@ Its output must be exactly `{expected_head}`. If it differs, stop and report fai
             (out / "antigravity.timeout.err").write_text(p.stderr)
             print("[antigravity] print timeout mid-turn; asking the same conversation for its result")
             finished = run(
-                _agy_command(_ANTIGRAVITY_FINISH_PROMPT, schema_path, ANTIGRAVITY_FINISH_TIMEOUT, conversation),
+                _agy_command(_ANTIGRAVITY_FINISH_PROMPT, schema_path, ANTIGRAVITY_FINISH_TIMEOUT, conversation, model),
                 cwd=wt,
                 output_files=output_files,
             )
@@ -805,7 +853,7 @@ Its output must be exactly `{expected_head}`. If it differs, stop and report fai
     return LaneResult("", 1, err)
 
 
-def _agy_command(prompt: str, schema_path: Path, print_timeout: str, conversation: str | None) -> list[str]:
+def _agy_command(prompt: str, schema_path: Path, print_timeout: str, conversation: str | None, model: str) -> list[str]:
     cmd = [
         "agy",
         "-p",
@@ -820,8 +868,8 @@ def _agy_command(prompt: str, schema_path: Path, print_timeout: str, conversatio
     ]
     if conversation is not None:
         cmd += ["--conversation", conversation]
-    if LANE_MODELS["antigravity"]:
-        cmd += ["--model", LANE_MODELS["antigravity"]]
+    if model:
+        cmd += ["--model", model]
     return cmd
 
 
@@ -1802,13 +1850,15 @@ def main() -> None:
         help="path to a custom prompt template to use instead of --review-kind "
         "(must keep the same {{...}} tokens + JSON output contract)",
     )
-    ap.add_argument("--claude-model", help="override model for Claude Code")
+    ap.add_argument("--claude-model", help="override model for Claude Code (default: fable alias)")
     ap.add_argument(
         "--claude-fallback-model",
         help="override the Claude model used once when the initial primary invocation fails",
     )
-    ap.add_argument("--codex-model", help="override model for Codex")
-    ap.add_argument("--antigravity-model", help="override model for Antigravity")
+    ap.add_argument("--codex-model", help="override model for Codex (default: top listed GPT at the review effort)")
+    ap.add_argument(
+        "--antigravity-model", help="override model for Antigravity (default: first standalone Gemini at High)"
+    )
     ap.add_argument(
         "--effort",
         choices=["low", "medium", "high", "xhigh"],
