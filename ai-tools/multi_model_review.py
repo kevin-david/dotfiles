@@ -493,13 +493,13 @@ def select_codex_model() -> str:
 
 def select_antigravity_model() -> str:
     catalog = read_model_catalog(["agy", "models"])
-    # Follow the picker order for standalone Gemini models so the review still
-    # gets an independent Gemini opinion at the same reasoning level.
-    for line in catalog.splitlines():
-        slug, separator, _ = line.partition("\t")
-        if separator and slug.startswith("gemini-") and slug.endswith("-high") and "orchestrator" not in slug:
-            return slug
-    raise ValueError("Antigravity catalog has no standalone Gemini model at High effort")
+    available = {line.split("\t", 1)[0] for line in catalog.splitlines() if "\t" in line}
+    # The catalog lists availability but omits usage tiers. Google recommends
+    # Helium as the efficient successor to Hydrogen, with both on all plans.
+    for model in ("gemini-helium-high", "gemini-4-hydrogen-high"):
+        if model in available:
+            return model
+    raise ValueError("Antigravity catalog has neither Gemini Helium nor Gemini Hydrogen at High effort")
 
 
 # --- prompt ------------------------------------------------------------------
@@ -1857,7 +1857,7 @@ def main() -> None:
     )
     ap.add_argument("--codex-model", help="override model for Codex (default: top listed GPT at the review effort)")
     ap.add_argument(
-        "--antigravity-model", help="override model for Antigravity (default: first standalone Gemini at High)"
+        "--antigravity-model", help="override model for Antigravity (default: Gemini Helium or Hydrogen at High)"
     )
     ap.add_argument(
         "--effort",

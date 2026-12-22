@@ -84,6 +84,15 @@ class LaneConfigurationTest(unittest.TestCase):
         self.assertIn('model_reasoning_effort="medium"', codex_cmd)
         self.assertEqual(codex_cmd[codex_cmd.index("-m") + 1], "gpt-7-astra")
 
+    def test_antigravity_stays_in_the_hydrogen_usage_tier(self) -> None:
+        neon = "gemini-4-neon-high\tGemini Neon (High)\n"
+        hydrogen = "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
+        with patch.object(multi_model_review, "read_model_catalog", return_value=neon + hydrogen) as catalog:
+            self.assertEqual(multi_model_review.select_antigravity_model(), "gemini-4-hydrogen-high")
+            catalog.return_value = neon
+            with self.assertRaisesRegex(ValueError, "neither Gemini Helium nor Gemini Hydrogen"):
+                multi_model_review.select_antigravity_model()
+
     def test_claude_retries_once_with_opus_when_primary_is_unavailable(self) -> None:
         unavailable = CompletedProcess(
             args=[],
@@ -281,15 +290,16 @@ class LaneConfigurationTest(unittest.TestCase):
                     return_value=(
                         "claude-opus-5-6-high\tClaude Opus (High)\n"
                         "gemini-pro-orchestrator-high\tOrchestrator\n"
-                        "gemini-5-test-medium\tGemini Test (Medium)\n"
-                        "gemini-5-test-high\tGemini Test (High)\n"
+                        "gemini-4-neon-high\tGemini Neon (High)\n"
+                        "gemini-helium-medium\tGemini Helium (Medium)\n"
                         "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
+                        "gemini-helium-high\tGemini Helium (High)\n"
                     ),
                 ) as catalog,
             ):
                 result = multi_model_review.lane_antigravity("prompt", td, worktree)
                 agy_cmd = run.call_args_list[1].args[0]
-                self.assertEqual(multi_model_review.LANE_EFFECTIVE_MODELS["antigravity"], "gemini-5-test-high")
+                self.assertEqual(multi_model_review.LANE_EFFECTIVE_MODELS["antigravity"], "gemini-helium-high")
                 catalog.assert_called_once_with(["agy", "models"])
 
         self.assertIn(multi_model_review.SENTINEL_OPEN, result.out)
@@ -299,7 +309,7 @@ class LaneConfigurationTest(unittest.TestCase):
         self.assertEqual(result.err, "")
         self.assertIn("--output-format", agy_cmd)
         self.assertIn("--json-schema", agy_cmd)
-        self.assertEqual(agy_cmd[agy_cmd.index("--model") + 1], "gemini-5-test-high")
+        self.assertEqual(agy_cmd[agy_cmd.index("--model") + 1], "gemini-helium-high")
         grounded_prompt = agy_cmd[agy_cmd.index("-p") + 1]
         self.assertIn(str(worktree), grounded_prompt)
         self.assertIn(expected_head, grounded_prompt)
